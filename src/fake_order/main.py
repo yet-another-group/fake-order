@@ -1,14 +1,19 @@
 import os
 import re
+from dataclasses import dataclass
+from json import JSONDecodeError, load
+from pathlib import Path
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
+from docx.table import _Cell
+from docx.text.run import Run
 
 
-def set_cell_shading(cell, shade):
+def set_cell_shading(cell: _Cell, shade: str):
     """设置单元格底纹颜色"""
     tcPr = cell._tc.get_or_add_tcPr()
     shading = OxmlElement("w:shd")
@@ -16,11 +21,32 @@ def set_cell_shading(cell, shade):
     tcPr.append(shading)
 
 
-def parse_student_data(input_str):
+@dataclass
+class RunStyle:
+    font_size: float
+    font_name: str
+    east_asia_font_name: str
+    bold: bool | None = None
+
+    def apply(self, run: Run):
+        run.bold = self.bold
+        run.font.size = Pt(self.font_size)
+        run.font.name = self.font_name
+        rpr = run.element.rPr
+        if rpr is not None:
+            rpr.rFonts.set(qn("w:eastAsia"), "楷体")
+
+
+def parse_student_data(input_str: str, class_mapping: dict[str, str]):
     """使用正则表达式解析学生数据"""
-    pattern = r"(?:^\d+\.\s*)?(\d{2})(云计算|计算机应用技术|计应|大数据技术|大数据|网络技术|网络|软件技术|软件|人工智能技术应用|人工智能|数字媒体技术班|数字媒体技术|数字媒体|数媒|电竞)(五年制)?(单)?(?:(\d+)(?:班|班级)?)?\s*?(\S+)"
-    matches = re.findall(pattern, input_str)
-    students = []
+
+    pattern = (
+        r"(?:^\d+\.\s*)?(\d{2})("
+        + "|".join(item for kv in class_mapping.items() for item in kv)
+        + r")(五年制)?(单)?(?:(\d+)(?:班|班级)?)?\s*?(\S+)"
+    )
+    matches: list[str] = re.findall(pattern, input_str)
+    students: list[tuple[str, str]] = []
     for match in matches:
         grade = match[0]  # 年级
         base_class = match[1]  # 基础专业名称
@@ -29,17 +55,7 @@ def parse_student_data(input_str):
         class_num = match[4] if match[4] else ""  # 阿拉伯数字班级号
         name = match[5].strip()  # 姓名
         modifiers = is_five_year + is_single_class
-        class_mapping = {
-            "网络技术": "网络",
-            "计算机应用": "计应",
-            "软件技术": "软件",
-            "云计算": "云计算",
-            "电子竞技": "电竞",
-            "人工智能": "人工智能",
-            "人工智能技术应用": "人工智能",
-            "大数据技术": "大数据",
-            "数字媒体": "数媒",
-        }
+
         full_base_class = base_class
         for short, full in class_mapping.items():
             if short in base_class:
@@ -57,55 +73,40 @@ def get_student_input():
     print("请输入学生数据（每行一个学生，格式如：23计应2xxx，输入空行结束）：")
     lines = []
     while True:
-        line = input().strip()
+        line = input("> ").strip()
         if not line:
             break
         lines.append(line)
     return "\n".join(lines)
 
 
-def create_leave_form():
-    global year, month, day, cause
-    input_data = get_student_input()
+def create_leave_form(
+    year: int, month: int, day: int, cause: str, students: list[tuple[str, str]]
+):
     doc = Document()
 
-    style = doc.styles["Normal"]
-    font = style.font
-    font.name = "等线"
-    font.size = Pt(11)
-
-    font.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")
     title = doc.add_paragraph()
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    title_run = title.add_run("浙江长征职业技术学院计信学院请假单")
-    title_run.bold = True
-    title_run.font.size = Pt(14)
-    title_run.font.name = "等线"
-    title_run.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")
+    RunStyle(
+        bold=True, font_name="等线", font_size=14, east_asia_font_name="等线"
+    ).apply(title.add_run("浙江长征职业技术学院计信学院请假单"))
 
     # 时间
     time_para = doc.add_paragraph()
     time_para.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    time_run = time_para.add_run(f"□早自习 ☑晚自习 请假时间：{year}年{month}月{day}日")
-    time_run.font.name = "楷体"
-    time_run.font.size = Pt(10)
-    time_run.element.rPr.rFonts.set(qn("w:eastAsia"), "楷体")
+    RunStyle(font_name="楷体", font_size=10, east_asia_font_name="楷体").apply(
+        time_para.add_run(f"□早自习 ☑晚自习 请假时间：{year}年{month}月{day}日")
+    )
 
     greeting = doc.add_paragraph()
-    greeting_run = greeting.add_run("各班级：")
-    greeting_run.font.name = "仿宋"
-    greeting_run.font.size = Pt(12)
-    greeting_run.element.rPr.rFonts.set(qn("w:eastAsia"), "仿宋")
+    part_style = RunStyle(font_name="仿宋", font_size=12, east_asia_font_name="仿宋")
+    part_style.apply(greeting.add_run("各班级："))
 
     reason = doc.add_paragraph()
     reason.paragraph_format.first_line_indent = Inches(0.3)
-    reason_run = reason.add_run(f"因{cause}工作需要，以下同学需请假。")
-    reason_run.font.name = "仿宋"
-    reason_run.font.size = Pt(12)
-    reason_run.element.rPr.rFonts.set(qn("w:eastAsia"), "仿宋")
+    part_style.apply(reason.add_run(f"因{cause}工作需要，以下同学需请假。"))
 
-    students = parse_student_data(input_data)
-    students.sort(key=lambda x: (x[0][:2], x[0][2:]))
+    students.copy().sort(key=lambda x: (x[0][:2], x[0][2:]))
 
     num_students = len(students)
     num_rows = (num_students + 1) // 2 + 1
@@ -115,15 +116,14 @@ def create_leave_form():
 
     headers = ["序号", "班级", "姓名", "序号", "班级", "姓名"]
     hdr_cells = table.rows[0].cells
+    in_cell_style = RunStyle(11, "等线", "等线", False)
+    in_cell_style_bold = RunStyle(11, "等线", "等线", True)
     for i, header in enumerate(headers):
         hdr_cells[i].text = header
         for paragraph in hdr_cells[i].paragraphs:
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
             for run in paragraph.runs:
-                run.font.name = "等线"
-                run.font.size = Pt(11)
-                run.bold = True
-                run.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")
+                in_cell_style_bold.apply(run)
         set_cell_shading(hdr_cells[i], "D9D9D9")
 
     for i in range(num_rows - 1):
@@ -148,9 +148,7 @@ def create_leave_form():
             for paragraph in cell.paragraphs:
                 paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 for run in paragraph.runs:
-                    run.font.name = "等线"
-                    run.font.size = Pt(11)
-                    run.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")
+                    in_cell_style.apply(run)
     # 添加统计部分
     doc.add_paragraph("经整合：")
     class_counts = {}
@@ -171,10 +169,7 @@ def create_leave_form():
         for paragraph in stat_hdr_cells[i].paragraphs:
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
             for run in paragraph.runs:
-                run.font.name = "等线"
-                run.font.size = Pt(11)
-                run.bold = True
-                run.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")
+                in_cell_style_bold.apply(run)
         set_cell_shading(stat_hdr_cells[i], "D9D9D9")
 
     class_list = list(class_counts.items())
@@ -195,9 +190,7 @@ def create_leave_form():
             for paragraph in cell.paragraphs:
                 paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 for run in paragraph.runs:
-                    run.font.name = "等线"
-                    run.font.size = Pt(11)
-                    run.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")
+                    in_cell_style.apply(run)
 
     total_row = stat_table.rows[stat_rows - 1].cells
     total_row[3].text = "总计"
@@ -207,59 +200,82 @@ def create_leave_form():
         for paragraph in total_row[i].paragraphs:
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
             for run in paragraph.runs:
-                run.font.name = "等线"
-                run.font.size = Pt(11)
-                run.bold = True if i in [0, 3] else False
-                run.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")
-    set_cell_shading(total_row[3], "D9D9D9")
+                (in_cell_style_bold if i in [0, 3] else in_cell_style).apply(run)
+    # set_cell_shading(total_row[3], "D9D9D9")
     doc.add_paragraph()
     signature = doc.add_paragraph("计算机与信息技术学院")
     signature.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     for run in signature.runs:
-        run.font.name = "等线"
-        run.font.size = Pt(11)
-        run.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")
+        in_cell_style.apply(run)
 
     date = doc.add_paragraph(f"{year}年{month}月{day}日")
     date.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     for run in date.runs:
-        run.font.name = "等线"
-        run.font.size = Pt(11)
-        run.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")
+        in_cell_style.apply(run)
 
-    set_cell_shading(total_row[3], "D9D9D9")
+    # set_cell_shading(total_row[3], "D9D9D9")
     doc.add_paragraph()
     signature = doc.add_paragraph("负责人签名：__________________")
     signature.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     for run in signature.runs:
-        run.font.name = "等线"
-        run.font.size = Pt(11)
-        run.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")
+        in_cell_style.apply(run)
 
     set_cell_shading(total_row[3], "D9D9D9")
     doc.add_paragraph()
     signature = doc.add_paragraph("指导老师签名：__________________")
     signature.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     for run in signature.runs:
-        run.font.name = "等线"
-        run.font.size = Pt(11)
-        run.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")
+        in_cell_style.apply(run)
 
-    desktop_path = os.path.join(os.path.expanduser("~"), "Desktop")
-    file_name = f"{year}年{month}月{day}日_{cause}假单.docx"
-    file_path = os.path.join(desktop_path, file_name)
+    file_path = str(
+        Path.home() / "Desktop" / f"{year}年{month}月{day}日_{cause}假单.docx"
+    )
     doc.save(file_path)
-    print(f"请假单已生成：{cause}假单_{year}.{month}.{day}.docx")
+    print(f"请假单已生成：{file_path}")
     os.startfile(file_path)
 
 
-if __name__ == "__main__":
-    print("gitee：https://gitee.com/z_ky/Fake-orders.git")
-    print("用于部门假单生成")
-    print("数据来源：微信接龙复制/共享文档复制")
+INFO = """
+上游 gitee：https://gitee.com/z_ky/Fake-orders.git
+当前版本 github: https://github.com/yet-another-group/fake-order
+用于部门假单生成
+"""
+
+
+def main():
+    print(INFO)
+    class_mapping: dict[str, str] = {}
+    try:
+        with open("data/class_mapping.json", encoding="utf-8") as i:
+            class_mapping = load(i)
+    except FileNotFoundError as e:
+        print(
+            f"请确保 `./data/class_mapping.json` 下有班级全称-简称映射表\n原始错误：{repr(e)}"
+        )
+        return
+    except JSONDecodeError as e:
+        print(
+            f"请确保 `./data/class_mapping.json` 里的数据是合法的 json 数据\n原始错误：{repr(e)}"
+        )
+        return
     print("注：若有错误请自行修改，上次更新时间：2025.11.13")
-    input_time = input("请输入请假时间（例如：2025.4.27）：")
-    cause = input("计信学院因xxx工作需要，以下同学需请假。(例：DH部)")
-    input_time = input_time.split(".")
-    year, month, day = int(input_time[0]), int(input_time[1]), int(input_time[2])
-    create_leave_form()
+    input_time = input("请输入请假时间（例如：2025.4.27）\n> ")
+    try:
+        year, month, day = map(int, input_time.split("."))
+    except ValueError as e:
+        print(
+            f"\n请确保输入的数据符合规范\n期望得到：<数字年份>.<数字月份>.<数字日期>\n实际得到：{input_time}\n原始错误：{repr(e)}",
+        )
+        return
+    cause = input("计信学院因xxx工作需要，以下同学需请假。(例：DH部) \n> ").strip()
+    create_leave_form(
+        year,
+        month,
+        day,
+        cause,
+        parse_student_data(get_student_input(), class_mapping),
+    )
+
+
+if __name__ == "__main__":
+    main()
